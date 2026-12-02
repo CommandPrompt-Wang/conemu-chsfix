@@ -36,6 +36,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include "Ansi.h"
 #include "SetHook.h"
+#include "hkConsole.h"
 #include "hkConsoleOutput.h"
 #include "hkWindow.h"
 #include "hlpConsole.h"
@@ -928,12 +929,21 @@ BOOL WINAPI apiWriteConsoleW(HANDLE hConsoleOutput, const VOID *lpBuffer, DWORD 
 }
 
 
+static int ConsoleCellWidth(wchar_t ch, bool dbcs)
+{
+	WORD type = 0;
+	if (dbcs && ch >= 0x1100 && GetStringTypeW(CT_CTYPE3, &ch, 1, &type)
+		&& (type & (C3_FULLWIDTH | C3_IDEOGRAPH)))
+		return 2;
+	return 1;
+}
+
 static BOOL IntWriteText(HANDLE h, SHORT x, SHORT ForceDumpX,
 						 const wchar_t *pFrom, DWORD cchWrite,
 						 AnnotationInfo* pTrueColorLine, AnnotationInfo* pTrueColorEnd,
 						 const AnnotationInfo& AIColor,
 						 const CONSOLE_SCREEN_BUFFER_INFO& csbi,
-						 WriteConsoleW_t lpfn = NULL)
+						 WriteConsoleW_t lpfn, bool dbcs)
 {
 	SHORT nWindowWidth = csbi.srWindow.Right - csbi.srWindow.Left + 1;
 	_ASSERTEX(nWindowWidth > 0);
@@ -944,7 +954,8 @@ static BOOL IntWriteText(HANDLE h, SHORT x, SHORT ForceDumpX,
 		AnnotationInfo* pTrueColor = pTrueColorLine + x;
 		const wchar_t *pch = pFrom;
 
-		for (SHORT x1 = x; x1 <= ForceDumpX; x1++, pch++)
+		for (int x1 = x; x1 <= ForceDumpX && pch < pFrom + cchWrite;
+			x1 += ConsoleCellWidth(*pch, dbcs), ++pch)
 		{
 			// This control chars do not have glyphs unless ENABLE_PROCESSED_OUTPUT is cleared!
 			switch (*pch)
@@ -980,6 +991,8 @@ static BOOL IntWriteText(HANDLE h, SHORT x, SHORT ForceDumpX,
 			}
 
 			*(pTrueColor++) = AIColor;
+			if (ConsoleCellWidth(*pch, dbcs) == 2 && pTrueColor < pTrueColorEnd)
+				*(pTrueColor++) = AIColor;
 		}
 	}
 
@@ -1097,6 +1110,7 @@ BOOL ExtWriteText(ExtWriteTextParm* Info)
 	// go
 	const wchar_t *pFrom = Info->Buffer;
 	const wchar_t *pEnd = pFrom + Info->NumberOfCharsToWrite;
+	const bool dbcs = IsWin7Utf8DbcsOutput();
 
 	bool bAutoLfNl = ((Info->Flags & ewtf_NoLfNl) == 0);
 	bool bIntCursorOp = false;
@@ -1164,7 +1178,7 @@ BOOL ExtWriteText(ExtWriteTextParm* Info)
 	{
 		lbRc = IntWriteText(h, x, x, L"\r\n", 2,
 						(pTrueColorStart && (nLinePosition >= 0)) ? (pTrueColorStart + nLinePosition) : nullptr,
-						(pTrueColorEnd), AIColor, csbi, (WriteConsoleW_t)Info->Private);
+						(pTrueColorEnd), AIColor, csbi, (WriteConsoleW_t)Info->Private, dbcs);
 		++y2; x2 = 0;
 		advanceRow();
 	}
@@ -1174,9 +1188,16 @@ BOOL ExtWriteText(ExtWriteTextParm* Info)
 	if ((Info->Flags & ewtf_DontWrap))
 	{
 		//TODO: These are assumptions, it'll be better to reimplement console interface from scratch...
+		int writtenCells = static_cast<int>(Info->NumberOfCharsToWrite);
+		if (dbcs && bWrap)
+		{
+			writtenCells = 0;
+			for (auto ch = pFrom; ch < pEnd && writtenCells <= csbi.dwSize.X; ++ch)
+				writtenCells += ConsoleCellWidth(*ch, dbcs);
+		}
 		if (bWrap
 			//&& (csbi.dwCursorPosition.Y == csbi.srWindow.Bottom)
-			&& ((csbi.dwCursorPosition.X + static_cast<int>(Info->NumberOfCharsToWrite)) == csbi.dwSize.X))
+			&& ((csbi.dwCursorPosition.X + writtenCells) == csbi.dwSize.X))
 		{
 			bRevertMode = true;
 			// If app was asked to write carriage return - don't enable non-wrap mode
@@ -1331,7 +1352,7 @@ BOOL ExtWriteText(ExtWriteTextParm* Info)
 		default:
 			// Просто буква.
 			// В real-консоли вроде бы не может быть non-spacing символов, кроме выше-обработанных
-			x2++;
+			x2 += static_cast<SHORT>(ConsoleCellWidth(*pCur, dbcs));
 			// like '\t'
 			if ((x2 >= WrapAtCol)
 				&& (!bRevertMode || ((pCur+1) < pEnd)))
@@ -1350,7 +1371,7 @@ BOOL ExtWriteText(ExtWriteTextParm* Info)
 			if (pCur >= pFrom)
 				lbRc = IntWriteText(h, x, ForceDumpX, pFrom, (DWORD)(pCur - pFrom + 1),
 						(pTrueColorStart && (nLinePosition >= 0)) ? (pTrueColorStart + nLinePosition) : nullptr,
-						(pTrueColorEnd), AIColor, csbi, (WriteConsoleW_t)Info->Private);
+						(pTrueColorEnd), AIColor, csbi, (WriteConsoleW_t)Info->Private, dbcs);
 
 			if (bAdvanceCur)
 			{
@@ -1424,18 +1445,22 @@ BOOL ExtWriteText(ExtWriteTextParm* Info)
 		}
 		lbRc = IntWriteText(h, x, ForceDumpX, pFrom, toWrite,
 					 (pTrueColorStart && (nLinePosition >= 0)) ? (pTrueColorStart + nLinePosition) : NULL,
-					 (pTrueColorEnd), AIColor, csbi, (WriteConsoleW_t)Info->Private);
+					 (pTrueColorEnd), AIColor, csbi, (WriteConsoleW_t)Info->Private, dbcs);
 		if (nSplit1)
 		{
 
 			lbRc |= IntWriteText(h, x+toWrite, ForceDumpX, pFrom+toWrite, nSplit1,
 					 (pTrueColorStart && (nLinePosition >= 0)) ? (pTrueColorStart + nLinePosition) : NULL,
-					 (pTrueColorEnd), AIColor, csbi, (WriteConsoleW_t)Info->Private);
+						 (pTrueColorEnd), AIColor, csbi, (WriteConsoleW_t)Info->Private, dbcs);
 		}
 	}
 
 	if (bRevertMode)
 	{
+		// Win7 may report a cursor left of the last cell after a full-width
+		// write with wrapping disabled. Keep the pending wrap at the margin.
+		if (dbcs && lbRc)
+			SetConsoleCursorPosition(h, gState.lastWriteCoord);
 		SetConsoleMode(h, Mode);
 	}
 

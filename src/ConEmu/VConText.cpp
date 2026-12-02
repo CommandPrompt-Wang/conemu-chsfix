@@ -38,6 +38,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include "../common/wcchars.h"
 #include "../common/wcwidth.h"
+#include "../common/ConsoleMixAttr.h"
 
 
 // Character substitues (ASCII 0..31)
@@ -430,6 +431,8 @@ bool CVConLine::ParseLine(bool abForce, unsigned anTextWidth, unsigned anFontWid
 
 	const bool bEnhanceGraphics = gpSet->isEnhanceGraphics;
 	const bool bUseAlternativeFont = _bool(gpSet->isFixFarBorders);
+	const bool restoreDbcsColumns = IsWin7Utf8DbcsEnabled();
+	unsigned collapsedCells = 0;
 
 	for (unsigned j = 0; j < TextWidth;)
 	{
@@ -441,8 +444,9 @@ bool CVConLine::ParseLine(bool abForce, unsigned anTextWidth, unsigned anFontWid
 
 		VConTextPart* p = TextParts+(PartsCount++);
 
-		//TODO: DBCS cell number, it may differ from j
-		p->Init(j, j, this);
+		// Fixed frame positions are screen columns, including DBCS tails
+		// omitted by ConsoleRead when it packed the glyphs for drawing.
+		p->Init(j, std::min(j + collapsedCells, TextWidth - 1), this);
 
 		// Process Far Dialogs to justify rectangles and frames
 		TextPartFlags dlgBorder = j ? isDialogBorderCoord(j) : TRF_None;
@@ -579,6 +583,14 @@ bool CVConLine::ParseLine(bool abForce, unsigned anTextWidth, unsigned anFontWid
 		/* *** We shall prepare this token (default/initial widths must be set) *** */
 		_ASSERTE(j2>j);
 		p->SetLen(j2-j, FontWidth);
+		if (restoreDbcsColumns)
+		{
+			for (unsigned x = j; x < j2; ++x)
+			{
+				if (IsCollapsedDbcsCell(ConAttrLine[x].ConAttr))
+					++collapsedCells;
+			}
+		}
 
 		#if 0
 		TotalLineWidth += p->TotalWidth;

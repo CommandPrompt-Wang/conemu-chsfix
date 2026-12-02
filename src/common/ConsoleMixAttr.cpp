@@ -41,6 +41,15 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "Common.h"
 #include "ConsoleMixAttr.h"
 #include "MStrSafe.h"
+#include "WObjects.h"
+
+bool IsWin7Utf8DbcsEnabled()
+{
+	wchar_t dbcs[2] = {};
+	return IsWin7()
+		&& GetEnvironmentVariableW(L"ConEmuWin7Utf8Dbcs", dbcs, countof(dbcs)) == 1
+		&& dbcs[0] == L'1';
+}
 
 WORD AddConAttr[16] =
 {

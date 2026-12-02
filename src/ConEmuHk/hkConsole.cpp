@@ -40,6 +40,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #endif
 
 #include "../common/Common.h"
+#include "../common/ConsoleMixAttr.h"
 #include "../common/HandleKeeper.h"
 #include "../common/MModule.h"
 #include "../common/WConsole.h"
@@ -265,8 +266,20 @@ BOOL WINAPI OnSetConsoleCP(UINT wCodePageID)
 	return lbRc;
 }
 
+static volatile LONG gWin7Utf8DbcsOutput = 0;
+
+bool IsWin7Utf8DbcsOutput()
+{
+	return InterlockedCompareExchange(&gWin7Utf8DbcsOutput, 0, 0) != 0
+		&& GetConsoleOutputCP() == 936;
+}
+
 BOOL WINAPI OnSetConsoleOutputCP(UINT wCodePageID)
 {
+	const bool useDbcsBuffer = wCodePageID == CP_UTF8 && IsWin7Utf8DbcsEnabled();
+	if (useDbcsBuffer)
+		wCodePageID = 936;
+
 	//typedef BOOL (WINAPI* OnSetConsoleOutputCP_t)(UINT wCodePageID);
 	ORIGINAL_KRNL(SetConsoleOutputCP);
 	_ASSERTE(OnSetConsoleOutputCP!=SetConsoleOutputCP);
@@ -340,6 +353,8 @@ BOOL WINAPI OnSetConsoleOutputCP(UINT wCodePageID)
 	if (sco.hReady)
 		CloseHandle(sco.hReady);
 
+	if (lbRc)
+		InterlockedExchange(&gWin7Utf8DbcsOutput, useDbcsBuffer ? 1 : 0);
 	return lbRc;
 }
 

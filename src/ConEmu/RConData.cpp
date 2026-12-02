@@ -207,6 +207,7 @@ UINT CRConData::GetConsoleData(wchar_t* rpChar, CharAttr* rpAttr, UINT anWidth, 
 	TODO("Во время ресайза консоль может подглючивать - отдает не то что нужно...");
 	//_ASSERTE(*con.pConChar!=ucBoxDblVert);
 	UINT nYMax = std::min(anHeight,nHeight);
+	const bool restoreDbcsColumns = IsWin7Utf8DbcsEnabled();
 
 	MFileMapping<AnnotationHeader>& TrueMap = mp_RCon->m_TrueColorerMap;
 	const AnnotationInfo *pTrueData = mp_RCon->mp_TrueColorerData;
@@ -323,6 +324,7 @@ UINT CRConData::GetConsoleData(wchar_t* rpChar, CharAttr* rpAttr, UINT anWidth, 
 
 		int iTail = cnSrcLineLen;
 		wchar_t* pch = pszDst;
+		UINT collapsedCells = 0;
 		for (UINT nX = 0;
 			// Don't forget to advance same pointers at the and if bPair
 			iTail-- > 0; nX++, pnSrc++, pcolSrc++, pch++)
@@ -368,35 +370,39 @@ UINT CRConData::GetConsoleData(wchar_t* rpChar, CharAttr* rpAttr, UINT anWidth, 
 
 			if (bUseColorData)
 			{
-				if (pcolSrc >= pcolEnd)
+				// ConsoleRead folds a DBCS pair into one glyph; the annotation
+				// buffer still uses the original screen-buffer columns.
+				const UINT offset = std::min<UINT>(collapsedCells, cnSrcLineLen - nX - 1);
+				if (pcolSrc >= pcolEnd || offset >= static_cast<size_t>(pcolEnd - pcolSrc))
 				{
 					DEBUGSTRTRUEMOD(L"TrueMod stopped - out of buffer");
 					bUseColorData = FALSE;
 				}
 				else
 				{
-					if (pcolSrc->style & AI_STYLE_REVERSE)
+					const AnnotationInfo* color = pcolSrc + offset;
+					if (color->style & AI_STYLE_REVERSE)
 						inversed = true;
 
-					if (pcolSrc->fg_valid)
+					if (color->fg_valid)
 					{
 						hasTrueColor = true;
 						hasFont = true;
 						lca.nFontIndex = fnt_Normal; //bold/italic/underline will be set below
 
-						unsigned fore = bFade ? gpSet->GetFadeColor(pcolSrc->fg_color) : pcolSrc->fg_color;
-						unsigned back = pcolSrc->bk_valid
-							? (bFade ? gpSet->GetFadeColor(pcolSrc->bk_color) : pcolSrc->bk_color)
+						unsigned fore = bFade ? gpSet->GetFadeColor(color->fg_color) : color->fg_color;
+						unsigned back = color->bk_valid
+							? (bFade ? gpSet->GetFadeColor(color->bk_color) : color->bk_color)
 							: (lca.crBackColor);
 						lca.crForeColor = inversed ? back : fore;
 						lca.crBackColor = inversed ? fore : back;
 					}
-					else if (pcolSrc->bk_valid)
+					else if (color->bk_valid)
 					{
 						hasTrueColor = true;
 						hasFont = true;
 						lca.nFontIndex = fnt_Normal; //bold/italic/underline will be set below
-						unsigned back = bFade ? gpSet->GetFadeColor(pcolSrc->bk_color) : pcolSrc->bk_color;;
+						unsigned back = bFade ? gpSet->GetFadeColor(color->bk_color) : color->bk_color;
 						if (inversed)
 							lca.crForeColor = back;
 						else
@@ -404,10 +410,10 @@ UINT CRConData::GetConsoleData(wchar_t* rpChar, CharAttr* rpAttr, UINT anWidth, 
 					}
 
 					// nFontIndex: 0 - normal, 1 - bold, 2 - italic, 3 - bold&italic,..., 4 - underline, ...
-					if (pcolSrc->style)
+					if (color->style)
 					{
 						hasFont = true;
-						lca.nFontIndex = pcolSrc->style & fnt_StdFontMask;
+						lca.nFontIndex = color->style & fnt_StdFontMask;
 					}
 				}
 			}
@@ -427,12 +433,17 @@ UINT CRConData::GetConsoleData(wchar_t* rpChar, CharAttr* rpAttr, UINT anWidth, 
 				break;
 			}
 
+			if (restoreDbcsColumns && IsCollapsedDbcsCell(*pnSrc))
+				++collapsedCells;
+
 			if (bPair)
 			{
 				lca.Flags2 |= CharAttr2_Surrogate;
 				CharAttr& lca2 = pcaDst[nX+1];
 				lca2 = lca;
 				lca2.Flags2 = (lca.Flags2 & ~(CharAttr2_Combining)) | CharAttr2_NonSpacing;
+				if (restoreDbcsColumns && IsCollapsedDbcsCell(pnSrc[1]))
+					++collapsedCells;
 				// advance +1 character
 				nX++; pnSrc++; pcolSrc++; pch++; iTail--;
 			}

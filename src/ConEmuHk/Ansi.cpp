@@ -295,6 +295,8 @@ void CEAnsi::DoneAnsiLog(bool bFinal)
 
 UINT CEAnsi::GetCodePage()
 {
+	if (IsWin7Utf8DbcsOutput())
+		return CP_UTF8;
 	const UINT cp = gCpConv.nDefaultCP ? gCpConv.nDefaultCP : GetConsoleOutputCP();
 	return cp;
 }
@@ -1227,7 +1229,7 @@ BOOL CEAnsi::WriteText(OnWriteConsoleW_t writeConsoleW, HANDLE hConsoleOutput, L
 		#endif
 
 		// for debug purposes insert "\x1B]9;10\x1B\" at the beginning of connector-*-out.log
-		if (gbIsXTermOutput)
+		if (gbIsXTermOutput || ((gXTermAltBuffer.Flags & xtb_AltBuffer) && IsWin7Utf8DbcsOutput()))
 		{
 			// On Win10 we may utilize DISABLE_NEWLINE_AUTO_RETURN flag, but it would
 			// complicate our code, because ConEmu support older Windows versions

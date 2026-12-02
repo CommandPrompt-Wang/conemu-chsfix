@@ -65,6 +65,7 @@ HOOK_PROTOTYPE(SetConsoleCursorInfo,BOOL,WINAPI,(HANDLE hConsoleOutput, const CO
 HOOK_PROTOTYPE(SetConsoleCursorPosition,BOOL,WINAPI,(HANDLE hConsoleOutput, COORD dwCursorPosition));
 HOOK_PROTOTYPE(SetConsoleKeyShortcuts,BOOL,WINAPI,(BOOL bSet, BYTE bReserveKeys, LPVOID p1, DWORD n1));
 HOOK_PROTOTYPE(SetConsoleOutputCP,BOOL,WINAPI,(UINT wCodePageID));
+bool IsWin7Utf8DbcsOutput();
 HOOK_PROTOTYPE(SetConsoleScreenBufferInfoEx,BOOL,WINAPI,(HANDLE hConsoleOutput, MY_CONSOLE_SCREEN_BUFFER_INFOEX* lpConsoleScreenBufferInfoEx));
 HOOK_PROTOTYPE(SetConsoleScreenBufferSize,BOOL,WINAPI,(HANDLE hConsoleOutput, COORD dwSize));
 HOOK_PROTOTYPE(SetConsoleTitleA,BOOL,WINAPI,(LPCSTR lpConsoleTitle));

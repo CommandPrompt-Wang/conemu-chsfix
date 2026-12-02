@@ -533,6 +533,9 @@ CConEmuMain::CConEmuMain()
 
 	// Добавить в окружение переменную с папкой к ConEmu.exe
 	SetEnvironmentVariable(ENV_CONEMUDIR_VAR_W, ms_ConEmuExeDir);
+	// Let child processes requesting UTF-8 use the Win7 double-cell buffer.
+	if (IsWin7() && !GetEnvironmentVariableW(L"ConEmuWin7Utf8Dbcs", nullptr, 0))
+		SetEnvironmentVariableW(L"ConEmuWin7Utf8Dbcs", L"1");
 	SetEnvironmentVariable(ENV_CONEMUBASEDIR_VAR_W, ms_ConEmuBaseDir);
 	CEStr BaseShort(GetShortFileNameEx(ms_ConEmuBaseDir, false));
 	SetEnvironmentVariable(ENV_CONEMUBASEDIRSHORT_VAR_W, BaseShort.IsEmpty() ? ms_ConEmuBaseDir : BaseShort.ms_Val);

@@ -41,6 +41,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include "../common/ConEmuCheck.h"
 #include "../common/ConEmuPipeMode.h"
+#include "../common/ConsoleMixAttr.h"
 #include "../common/EnvVar.h"
 #include "../common/execute.h"
 #include "../common/MGuiMacro.h"
@@ -6949,6 +6950,24 @@ bool CRealConsole::ProcessXtermSubst(const INPUT_RECORD& r)
 				// xTerm requires "visible" coordinates
 				rc.Event.MouseEvent.dwMousePosition = BufferToScreen(r.Event.MouseEvent.dwMousePosition);
 				TermMouseMode mode = m_Term.nMouseMode;
+				if (mode && IsWin7Utf8DbcsEnabled())
+				{
+					auto& pos = rc.Event.MouseEvent.dwMousePosition;
+					CRConDataGuard data;
+					ConsoleLinePtr line;
+					MSectionLock lock;
+					if (mp_ABuf->GetConsoleLine(pos.Y, data, line, &lock) && line.pAttr)
+					{
+						const int glyph = std::min<int>(pos.X, line.nLen);
+						int column = glyph;
+						for (int x = 0; x < glyph; ++x)
+						{
+							if (IsCollapsedDbcsCell(line.pAttr[x]))
+								++column;
+						}
+						pos.X = MakeShort(std::min(column, line.nLen - 1));
+					}
+				}
 				if (!mode)
 				{
 					//LPCWSTR pszPrcName = GetActiveProcessName();

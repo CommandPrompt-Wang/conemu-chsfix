@@ -45,6 +45,14 @@ extern WORD AddConAttr[16];
 #define COMMON_LVB_UNDERSCORE      0x8000 // DBCS: Underscore.
 #endif
 
+inline bool IsCollapsedDbcsCell(WORD attr)
+{
+	constexpr WORD pair = COMMON_LVB_LEADING_BYTE | COMMON_LVB_TRAILING_BYTE;
+	return (attr & pair) == pair;
+}
+
+bool IsWin7Utf8DbcsEnabled();
+
 #define CON_ATTR_0 COMMON_LVB_REVERSE_VIDEO   // 0x4000 // DBCS: Reverse fore/back ground attribute.
 #define CON_ATTR_1 COMMON_LVB_GRID_HORIZONTAL // 0x0400 // DBCS: Grid attribute: top horizontal.
 #define CON_ATTR_2 COMMON_LVB_GRID_LVERTICAL  // 0x0800 // DBCS: Grid attribute: left vertical.

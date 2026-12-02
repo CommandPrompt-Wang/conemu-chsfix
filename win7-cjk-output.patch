@@ -1,0 +1,435 @@
+diff --git a/src/ConEmu/ConEmu.cpp b/src/ConEmu/ConEmu.cpp
+--- a/src/ConEmu/ConEmu.cpp
++++ b/src/ConEmu/ConEmu.cpp
+@@ -533,6 +533,9 @@
+ 
+ 	// Добавить в окружение переменную с папкой к ConEmu.exe
+ 	SetEnvironmentVariable(ENV_CONEMUDIR_VAR_W, ms_ConEmuExeDir);
++	// Let child processes requesting UTF-8 use the Win7 double-cell buffer.
++	if (IsWin7() && !GetEnvironmentVariableW(L"ConEmuWin7Utf8Dbcs", nullptr, 0))
++		SetEnvironmentVariableW(L"ConEmuWin7Utf8Dbcs", L"1");
+ 	SetEnvironmentVariable(ENV_CONEMUBASEDIR_VAR_W, ms_ConEmuBaseDir);
+ 	CEStr BaseShort(GetShortFileNameEx(ms_ConEmuBaseDir, false));
+ 	SetEnvironmentVariable(ENV_CONEMUBASEDIRSHORT_VAR_W, BaseShort.IsEmpty() ? ms_ConEmuBaseDir : BaseShort.ms_Val);
+diff --git a/src/ConEmu/RConData.cpp b/src/ConEmu/RConData.cpp
+--- a/src/ConEmu/RConData.cpp
++++ b/src/ConEmu/RConData.cpp
+@@ -207,6 +207,7 @@
+ 	TODO("Во время ресайза консоль может подглючивать - отдает не то что нужно...");
+ 	//_ASSERTE(*con.pConChar!=ucBoxDblVert);
+ 	UINT nYMax = std::min(anHeight,nHeight);
++	const bool restoreDbcsColumns = IsWin7Utf8DbcsEnabled();
+ 
+ 	MFileMapping<AnnotationHeader>& TrueMap = mp_RCon->m_TrueColorerMap;
+ 	const AnnotationInfo *pTrueData = mp_RCon->mp_TrueColorerData;
+@@ -323,6 +324,7 @@
+ 
+ 		int iTail = cnSrcLineLen;
+ 		wchar_t* pch = pszDst;
++		UINT collapsedCells = 0;
+ 		for (UINT nX = 0;
+ 			// Don't forget to advance same pointers at the and if bPair
+ 			iTail-- > 0; nX++, pnSrc++, pcolSrc++, pch++)
+@@ -368,35 +370,39 @@
+ 
+ 			if (bUseColorData)
+ 			{
+-				if (pcolSrc >= pcolEnd)
++				// ConsoleRead folds a DBCS pair into one glyph; the annotation
++				// buffer still uses the original screen-buffer columns.
++				const UINT offset = std::min<UINT>(collapsedCells, cnSrcLineLen - nX - 1);
++				if (pcolSrc >= pcolEnd || offset >= static_cast<size_t>(pcolEnd - pcolSrc))
+ 				{
+ 					DEBUGSTRTRUEMOD(L"TrueMod stopped - out of buffer");
+ 					bUseColorData = FALSE;
+ 				}
+ 				else
+ 				{
+-					if (pcolSrc->style & AI_STYLE_REVERSE)
++					const AnnotationInfo* color = pcolSrc + offset;
++					if (color->style & AI_STYLE_REVERSE)
+ 						inversed = true;
+ 
+-					if (pcolSrc->fg_valid)
++					if (color->fg_valid)
+ 					{
+ 						hasTrueColor = true;
+ 						hasFont = true;
+ 						lca.nFontIndex = fnt_Normal; //bold/italic/underline will be set below
+ 
+-						unsigned fore = bFade ? gpSet->GetFadeColor(pcolSrc->fg_color) : pcolSrc->fg_color;
+-						unsigned back = pcolSrc->bk_valid
+-							? (bFade ? gpSet->GetFadeColor(pcolSrc->bk_color) : pcolSrc->bk_color)
++						unsigned fore = bFade ? gpSet->GetFadeColor(color->fg_color) : color->fg_color;
++						unsigned back = color->bk_valid
++							? (bFade ? gpSet->GetFadeColor(color->bk_color) : color->bk_color)
+ 							: (lca.crBackColor);
+ 						lca.crForeColor = inversed ? back : fore;
+ 						lca.crBackColor = inversed ? fore : back;
+ 					}
+-					else if (pcolSrc->bk_valid)
++					else if (color->bk_valid)
+ 					{
+ 						hasTrueColor = true;
+ 						hasFont = true;
+ 						lca.nFontIndex = fnt_Normal; //bold/italic/underline will be set below
+-						unsigned back = bFade ? gpSet->GetFadeColor(pcolSrc->bk_color) : pcolSrc->bk_color;;
++						unsigned back = bFade ? gpSet->GetFadeColor(color->bk_color) : color->bk_color;
+ 						if (inversed)
+ 							lca.crForeColor = back;
+ 						else
+@@ -404,10 +410,10 @@
+ 					}
+ 
+ 					// nFontIndex: 0 - normal, 1 - bold, 2 - italic, 3 - bold&italic,..., 4 - underline, ...
+-					if (pcolSrc->style)
++					if (color->style)
+ 					{
+ 						hasFont = true;
+-						lca.nFontIndex = pcolSrc->style & fnt_StdFontMask;
++						lca.nFontIndex = color->style & fnt_StdFontMask;
+ 					}
+ 				}
+ 			}
+@@ -427,12 +433,17 @@
+ 				break;
+ 			}
+ 
++			if (restoreDbcsColumns && IsCollapsedDbcsCell(*pnSrc))
++				++collapsedCells;
++
+ 			if (bPair)
+ 			{
+ 				lca.Flags2 |= CharAttr2_Surrogate;
+ 				CharAttr& lca2 = pcaDst[nX+1];
+ 				lca2 = lca;
+ 				lca2.Flags2 = (lca.Flags2 & ~(CharAttr2_Combining)) | CharAttr2_NonSpacing;
++				if (restoreDbcsColumns && IsCollapsedDbcsCell(pnSrc[1]))
++					++collapsedCells;
+ 				// advance +1 character
+ 				nX++; pnSrc++; pcolSrc++; pch++; iTail--;
+ 			}
+diff --git a/src/ConEmu/RealConsole.cpp b/src/ConEmu/RealConsole.cpp
+--- a/src/ConEmu/RealConsole.cpp
++++ b/src/ConEmu/RealConsole.cpp
+@@ -41,6 +41,7 @@
+ 
+ #include "../common/ConEmuCheck.h"
+ #include "../common/ConEmuPipeMode.h"
++#include "../common/ConsoleMixAttr.h"
+ #include "../common/EnvVar.h"
+ #include "../common/execute.h"
+ #include "../common/MGuiMacro.h"
+@@ -6949,6 +6950,24 @@
+ 				// xTerm requires "visible" coordinates
+ 				rc.Event.MouseEvent.dwMousePosition = BufferToScreen(r.Event.MouseEvent.dwMousePosition);
+ 				TermMouseMode mode = m_Term.nMouseMode;
++				if (mode && IsWin7Utf8DbcsEnabled())
++				{
++					auto& pos = rc.Event.MouseEvent.dwMousePosition;
++					CRConDataGuard data;
++					ConsoleLinePtr line;
++					MSectionLock lock;
++					if (mp_ABuf->GetConsoleLine(pos.Y, data, line, &lock) && line.pAttr)
++					{
++						const int glyph = std::min<int>(pos.X, line.nLen);
++						int column = glyph;
++						for (int x = 0; x < glyph; ++x)
++						{
++							if (IsCollapsedDbcsCell(line.pAttr[x]))
++								++column;
++						}
++						pos.X = MakeShort(std::min(column, line.nLen - 1));
++					}
++				}
+ 				if (!mode)
+ 				{
+ 					//LPCWSTR pszPrcName = GetActiveProcessName();
+diff --git a/src/ConEmu/VConText.cpp b/src/ConEmu/VConText.cpp
+--- a/src/ConEmu/VConText.cpp
++++ b/src/ConEmu/VConText.cpp
+@@ -38,6 +38,7 @@
+ 
+ #include "../common/wcchars.h"
+ #include "../common/wcwidth.h"
++#include "../common/ConsoleMixAttr.h"
+ 
+ 
+ // Character substitues (ASCII 0..31)
+@@ -430,6 +431,8 @@
+ 
+ 	const bool bEnhanceGraphics = gpSet->isEnhanceGraphics;
+ 	const bool bUseAlternativeFont = _bool(gpSet->isFixFarBorders);
++	const bool restoreDbcsColumns = IsWin7Utf8DbcsEnabled();
++	unsigned collapsedCells = 0;
+ 
+ 	for (unsigned j = 0; j < TextWidth;)
+ 	{
+@@ -441,8 +444,9 @@
+ 
+ 		VConTextPart* p = TextParts+(PartsCount++);
+ 
+-		//TODO: DBCS cell number, it may differ from j
+-		p->Init(j, j, this);
++		// Fixed frame positions are screen columns, including DBCS tails
++		// omitted by ConsoleRead when it packed the glyphs for drawing.
++		p->Init(j, std::min(j + collapsedCells, TextWidth - 1), this);
+ 
+ 		// Process Far Dialogs to justify rectangles and frames
+ 		TextPartFlags dlgBorder = j ? isDialogBorderCoord(j) : TRF_None;
+@@ -579,6 +583,14 @@
+ 		/* *** We shall prepare this token (default/initial widths must be set) *** */
+ 		_ASSERTE(j2>j);
+ 		p->SetLen(j2-j, FontWidth);
++		if (restoreDbcsColumns)
++		{
++			for (unsigned x = j; x < j2; ++x)
++			{
++				if (IsCollapsedDbcsCell(ConAttrLine[x].ConAttr))
++					++collapsedCells;
++			}
++		}
+ 
+ 		#if 0
+ 		TotalLineWidth += p->TotalWidth;
+diff --git a/src/ConEmuHk/Ansi.cpp b/src/ConEmuHk/Ansi.cpp
+--- a/src/ConEmuHk/Ansi.cpp
++++ b/src/ConEmuHk/Ansi.cpp
+@@ -295,6 +295,8 @@
+ 
+ UINT CEAnsi::GetCodePage()
+ {
++	if (IsWin7Utf8DbcsOutput())
++		return CP_UTF8;
+ 	const UINT cp = gCpConv.nDefaultCP ? gCpConv.nDefaultCP : GetConsoleOutputCP();
+ 	return cp;
+ }
+@@ -1227,7 +1229,7 @@
+ 		#endif
+ 
+ 		// for debug purposes insert "\x1B]9;10\x1B\" at the beginning of connector-*-out.log
+-		if (gbIsXTermOutput)
++		if (gbIsXTermOutput || ((gXTermAltBuffer.Flags & xtb_AltBuffer) && IsWin7Utf8DbcsOutput()))
+ 		{
+ 			// On Win10 we may utilize DISABLE_NEWLINE_AUTO_RETURN flag, but it would
+ 			// complicate our code, because ConEmu support older Windows versions
+diff --git a/src/ConEmuHk/ExtConsole.cpp b/src/ConEmuHk/ExtConsole.cpp
+--- a/src/ConEmuHk/ExtConsole.cpp
++++ b/src/ConEmuHk/ExtConsole.cpp
+@@ -36,6 +36,7 @@
+ 
+ #include "Ansi.h"
+ #include "SetHook.h"
++#include "hkConsole.h"
+ #include "hkConsoleOutput.h"
+ #include "hkWindow.h"
+ #include "hlpConsole.h"
+@@ -928,12 +929,21 @@
+ }
+ 
+ 
++static int ConsoleCellWidth(wchar_t ch, bool dbcs)
++{
++	WORD type = 0;
++	if (dbcs && ch >= 0x1100 && GetStringTypeW(CT_CTYPE3, &ch, 1, &type)
++		&& (type & (C3_FULLWIDTH | C3_IDEOGRAPH)))
++		return 2;
++	return 1;
++}
++
+ static BOOL IntWriteText(HANDLE h, SHORT x, SHORT ForceDumpX,
+ 						 const wchar_t *pFrom, DWORD cchWrite,
+ 						 AnnotationInfo* pTrueColorLine, AnnotationInfo* pTrueColorEnd,
+ 						 const AnnotationInfo& AIColor,
+ 						 const CONSOLE_SCREEN_BUFFER_INFO& csbi,
+-						 WriteConsoleW_t lpfn = NULL)
++						 WriteConsoleW_t lpfn, bool dbcs)
+ {
+ 	SHORT nWindowWidth = csbi.srWindow.Right - csbi.srWindow.Left + 1;
+ 	_ASSERTEX(nWindowWidth > 0);
+@@ -944,7 +954,8 @@
+ 		AnnotationInfo* pTrueColor = pTrueColorLine + x;
+ 		const wchar_t *pch = pFrom;
+ 
+-		for (SHORT x1 = x; x1 <= ForceDumpX; x1++, pch++)
++		for (int x1 = x; x1 <= ForceDumpX && pch < pFrom + cchWrite;
++			x1 += ConsoleCellWidth(*pch, dbcs), ++pch)
+ 		{
+ 			// This control chars do not have glyphs unless ENABLE_PROCESSED_OUTPUT is cleared!
+ 			switch (*pch)
+@@ -980,6 +991,8 @@
+ 			}
+ 
+ 			*(pTrueColor++) = AIColor;
++			if (ConsoleCellWidth(*pch, dbcs) == 2 && pTrueColor < pTrueColorEnd)
++				*(pTrueColor++) = AIColor;
+ 		}
+ 	}
+ 
+@@ -1097,6 +1110,7 @@
+ 	// go
+ 	const wchar_t *pFrom = Info->Buffer;
+ 	const wchar_t *pEnd = pFrom + Info->NumberOfCharsToWrite;
++	const bool dbcs = IsWin7Utf8DbcsOutput();
+ 
+ 	bool bAutoLfNl = ((Info->Flags & ewtf_NoLfNl) == 0);
+ 	bool bIntCursorOp = false;
+@@ -1164,7 +1178,7 @@
+ 	{
+ 		lbRc = IntWriteText(h, x, x, L"\r\n", 2,
+ 						(pTrueColorStart && (nLinePosition >= 0)) ? (pTrueColorStart + nLinePosition) : nullptr,
+-						(pTrueColorEnd), AIColor, csbi, (WriteConsoleW_t)Info->Private);
++						(pTrueColorEnd), AIColor, csbi, (WriteConsoleW_t)Info->Private, dbcs);
+ 		++y2; x2 = 0;
+ 		advanceRow();
+ 	}
+@@ -1174,9 +1188,16 @@
+ 	if ((Info->Flags & ewtf_DontWrap))
+ 	{
+ 		//TODO: These are assumptions, it'll be better to reimplement console interface from scratch...
++		int writtenCells = static_cast<int>(Info->NumberOfCharsToWrite);
++		if (dbcs && bWrap)
++		{
++			writtenCells = 0;
++			for (auto ch = pFrom; ch < pEnd && writtenCells <= csbi.dwSize.X; ++ch)
++				writtenCells += ConsoleCellWidth(*ch, dbcs);
++		}
+ 		if (bWrap
+ 			//&& (csbi.dwCursorPosition.Y == csbi.srWindow.Bottom)
+-			&& ((csbi.dwCursorPosition.X + static_cast<int>(Info->NumberOfCharsToWrite)) == csbi.dwSize.X))
++			&& ((csbi.dwCursorPosition.X + writtenCells) == csbi.dwSize.X))
+ 		{
+ 			bRevertMode = true;
+ 			// If app was asked to write carriage return - don't enable non-wrap mode
+@@ -1331,7 +1352,7 @@
+ 		default:
+ 			// Просто буква.
+ 			// В real-консоли вроде бы не может быть non-spacing символов, кроме выше-обработанных
+-			x2++;
++			x2 += static_cast<SHORT>(ConsoleCellWidth(*pCur, dbcs));
+ 			// like '\t'
+ 			if ((x2 >= WrapAtCol)
+ 				&& (!bRevertMode || ((pCur+1) < pEnd)))
+@@ -1350,7 +1371,7 @@
+ 			if (pCur >= pFrom)
+ 				lbRc = IntWriteText(h, x, ForceDumpX, pFrom, (DWORD)(pCur - pFrom + 1),
+ 						(pTrueColorStart && (nLinePosition >= 0)) ? (pTrueColorStart + nLinePosition) : nullptr,
+-						(pTrueColorEnd), AIColor, csbi, (WriteConsoleW_t)Info->Private);
++						(pTrueColorEnd), AIColor, csbi, (WriteConsoleW_t)Info->Private, dbcs);
+ 
+ 			if (bAdvanceCur)
+ 			{
+@@ -1424,18 +1445,22 @@
+ 		}
+ 		lbRc = IntWriteText(h, x, ForceDumpX, pFrom, toWrite,
+ 					 (pTrueColorStart && (nLinePosition >= 0)) ? (pTrueColorStart + nLinePosition) : NULL,
+-					 (pTrueColorEnd), AIColor, csbi, (WriteConsoleW_t)Info->Private);
++					 (pTrueColorEnd), AIColor, csbi, (WriteConsoleW_t)Info->Private, dbcs);
+ 		if (nSplit1)
+ 		{
+ 
+ 			lbRc |= IntWriteText(h, x+toWrite, ForceDumpX, pFrom+toWrite, nSplit1,
+ 					 (pTrueColorStart && (nLinePosition >= 0)) ? (pTrueColorStart + nLinePosition) : NULL,
+-					 (pTrueColorEnd), AIColor, csbi, (WriteConsoleW_t)Info->Private);
++						 (pTrueColorEnd), AIColor, csbi, (WriteConsoleW_t)Info->Private, dbcs);
+ 		}
+ 	}
+ 
+ 	if (bRevertMode)
+ 	{
++		// Win7 may report a cursor left of the last cell after a full-width
++		// write with wrapping disabled. Keep the pending wrap at the margin.
++		if (dbcs && lbRc)
++			SetConsoleCursorPosition(h, gState.lastWriteCoord);
+ 		SetConsoleMode(h, Mode);
+ 	}
+ 
+diff --git a/src/ConEmuHk/hkConsole.cpp b/src/ConEmuHk/hkConsole.cpp
+--- a/src/ConEmuHk/hkConsole.cpp
++++ b/src/ConEmuHk/hkConsole.cpp
+@@ -40,6 +40,7 @@
+ #endif
+ 
+ #include "../common/Common.h"
++#include "../common/ConsoleMixAttr.h"
+ #include "../common/HandleKeeper.h"
+ #include "../common/MModule.h"
+ #include "../common/WConsole.h"
+@@ -265,8 +266,20 @@
+ 	return lbRc;
+ }
+ 
++static volatile LONG gWin7Utf8DbcsOutput = 0;
++
++bool IsWin7Utf8DbcsOutput()
++{
++	return InterlockedCompareExchange(&gWin7Utf8DbcsOutput, 0, 0) != 0
++		&& GetConsoleOutputCP() == 936;
++}
++
+ BOOL WINAPI OnSetConsoleOutputCP(UINT wCodePageID)
+ {
++	const bool useDbcsBuffer = wCodePageID == CP_UTF8 && IsWin7Utf8DbcsEnabled();
++	if (useDbcsBuffer)
++		wCodePageID = 936;
++
+ 	//typedef BOOL (WINAPI* OnSetConsoleOutputCP_t)(UINT wCodePageID);
+ 	ORIGINAL_KRNL(SetConsoleOutputCP);
+ 	_ASSERTE(OnSetConsoleOutputCP!=SetConsoleOutputCP);
+@@ -340,6 +353,8 @@
+ 	if (sco.hReady)
+ 		CloseHandle(sco.hReady);
+ 
++	if (lbRc)
++		InterlockedExchange(&gWin7Utf8DbcsOutput, useDbcsBuffer ? 1 : 0);
+ 	return lbRc;
+ }
+ 
+diff --git a/src/ConEmuHk/hkConsole.h b/src/ConEmuHk/hkConsole.h
+--- a/src/ConEmuHk/hkConsole.h
++++ b/src/ConEmuHk/hkConsole.h
+@@ -65,6 +65,7 @@
+ HOOK_PROTOTYPE(SetConsoleCursorPosition,BOOL,WINAPI,(HANDLE hConsoleOutput, COORD dwCursorPosition));
+ HOOK_PROTOTYPE(SetConsoleKeyShortcuts,BOOL,WINAPI,(BOOL bSet, BYTE bReserveKeys, LPVOID p1, DWORD n1));
+ HOOK_PROTOTYPE(SetConsoleOutputCP,BOOL,WINAPI,(UINT wCodePageID));
++bool IsWin7Utf8DbcsOutput();
+ HOOK_PROTOTYPE(SetConsoleScreenBufferInfoEx,BOOL,WINAPI,(HANDLE hConsoleOutput, MY_CONSOLE_SCREEN_BUFFER_INFOEX* lpConsoleScreenBufferInfoEx));
+ HOOK_PROTOTYPE(SetConsoleScreenBufferSize,BOOL,WINAPI,(HANDLE hConsoleOutput, COORD dwSize));
+ HOOK_PROTOTYPE(SetConsoleTitleA,BOOL,WINAPI,(LPCSTR lpConsoleTitle));
+diff --git a/src/common/ConsoleMixAttr.cpp b/src/common/ConsoleMixAttr.cpp
+--- a/src/common/ConsoleMixAttr.cpp
++++ b/src/common/ConsoleMixAttr.cpp
+@@ -41,6 +41,15 @@
+ #include "Common.h"
+ #include "ConsoleMixAttr.h"
+ #include "MStrSafe.h"
++#include "WObjects.h"
++
++bool IsWin7Utf8DbcsEnabled()
++{
++	wchar_t dbcs[2] = {};
++	return IsWin7()
++		&& GetEnvironmentVariableW(L"ConEmuWin7Utf8Dbcs", dbcs, countof(dbcs)) == 1
++		&& dbcs[0] == L'1';
++}
+ 
+ WORD AddConAttr[16] =
+ {
+diff --git a/src/common/ConsoleMixAttr.h b/src/common/ConsoleMixAttr.h
+--- a/src/common/ConsoleMixAttr.h
++++ b/src/common/ConsoleMixAttr.h
+@@ -45,6 +45,14 @@
+ #define COMMON_LVB_UNDERSCORE      0x8000 // DBCS: Underscore.
+ #endif
+ 
++inline bool IsCollapsedDbcsCell(WORD attr)
++{
++	constexpr WORD pair = COMMON_LVB_LEADING_BYTE | COMMON_LVB_TRAILING_BYTE;
++	return (attr & pair) == pair;
++}
++
++bool IsWin7Utf8DbcsEnabled();
++
+ #define CON_ATTR_0 COMMON_LVB_REVERSE_VIDEO   // 0x4000 // DBCS: Reverse fore/back ground attribute.
+ #define CON_ATTR_1 COMMON_LVB_GRID_HORIZONTAL // 0x0400 // DBCS: Grid attribute: top horizontal.
+ #define CON_ATTR_2 COMMON_LVB_GRID_LVERTICAL  // 0x0800 // DBCS: Grid attribute: left vertical.
